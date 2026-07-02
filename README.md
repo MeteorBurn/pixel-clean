@@ -1,0 +1,101 @@
+# pixel-clean
+
+Automated OLED pixel cleaning controller for an ASUS PG32UCDM monitor on Windows.
+
+The project is designed to run from Task Scheduler without opening visible console windows. The controller tracks recent active computer use, waits until enough active time has accumulated, and starts the real monitor pixel cleaning routine only after the user has been idle long enough.
+
+## How It Works
+
+1. Task Scheduler starts `PixelCleanControllerLauncher.vbs` with `wscript.exe`.
+2. The launcher runs `PixelCleanController.ps1` hidden from the desktop.
+3. The PowerShell controller reads `PixelCleanConfig.json` and `PixelCleanState.json`.
+4. The controller measures Windows user idle time with `GetLastInputInfo`.
+5. Active time is accumulated only when the previous check interval is recent enough and the machine was not idle for the whole interval.
+6. When the configured active-time threshold is reached and the user is idle, the controller starts `PixelCleanv2.vbs` through `wscript.exe //B`.
+7. The cleaner locates the PG32UCDM through `winddcutil.exe`, sends the DDC/CI pixel-cleaning command, waits for the cycle window, and restores the original Windows AC display timeout.
+
+The scripts intentionally separate scheduling from the real cleaning command. `PixelCleanController.ps1` decides whether a cycle is safe to start; `PixelCleanv2.vbs` performs the monitor operation.
+
+## Files
+
+- `PixelCleanController.ps1` - main controller. Reads config/state, tracks active time, checks idle time, logs decisions, and starts the cleaner when due.
+- `PixelCleanConfig.json` - user-editable thresholds for idle time, required active use, and maximum countable interval length.
+- `PixelCleanControllerLauncher.vbs` - hidden Task Scheduler launcher for the PowerShell controller.
+- `PixelCleanv2.vbs` - real pixel-clean executor. Uses `winddcutil.exe`, temporarily extends the Windows display timeout, sends the monitor command, waits, and restores the previous timeout.
+- `winddcutil.exe` - bundled DDC/CI command-line dependency used to detect and control the monitor.
+
+## Configuration
+
+Edit `PixelCleanConfig.json`:
+
+```json
+{
+  "idleThresholdMinutes": 20,
+  "requiredActiveHours": 4,
+  "maxCountableIntervalMinutes": 20
+}
+```
+
+- `idleThresholdMinutes` - minimum idle time before a due cleaning cycle may start.
+- `requiredActiveHours` - active-use time required before the next cleaning cycle is considered due.
+- `maxCountableIntervalMinutes` - maximum controller check gap that can still contribute active time. Longer gaps are ignored so stale scheduler runs do not over-count use.
+
+## Runtime State and Logs
+
+The controller and cleaner create local runtime files next to the scripts:
+
+- `PixelCleanState.json` - accumulated active time, last check time, and last successful clean time.
+- `PixelCleanController.log` - controller decisions such as skipped checks, due cycles, and cleaner exit codes.
+- `PixelCleanv2.log` - cleaner actions, monitor detection, DDC/CI command result, and display-timeout restore result.
+
+These files are intentionally excluded from git.
+
+## Task Scheduler
+
+The scheduled task should launch the VBS wrapper, not the PowerShell script directly, so that runs remain hidden:
+
+```text
+wscript.exe //B "<path-to-repository>\PixelCleanControllerLauncher.vbs"
+```
+
+Recommended Task Scheduler action:
+
+```text
+Execute: wscript.exe
+Arguments: //B "<path-to-repository>\PixelCleanControllerLauncher.vbs"
+Working directory: <path-to-repository>
+```
+
+If the project is copied to another directory, update the scheduled task action and working directory to match the deployed copy.
+
+## Safety Notes
+
+- Do not run `PixelCleanv2.vbs` manually unless you intentionally want to start a real pixel cleaning cycle.
+- Do not trigger the scheduled task manually when `PixelCleanState.json` indicates that cleaning is due and the computer may be idle.
+- Keep launcher paths windowless; direct visible `powershell.exe` Task Scheduler actions defeat the purpose of the VBS wrapper.
+- The cleaner restores the original Windows AC display timeout after the monitor operation.
+
+## Verification
+
+Cheap read-only checks:
+
+```powershell
+.\winddcutil.exe detect
+.\winddcutil.exe capabilities <monitor-index>
+.\winddcutil.exe getvcp <monitor-index> 0xfd
+```
+
+Script parse check after controller edits:
+
+```powershell
+$tokens = $null
+$errors = $null
+$null = [System.Management.Automation.Language.Parser]::ParseFile(
+  ".\PixelCleanController.ps1",
+  [ref]$tokens,
+  [ref]$errors
+)
+$errors
+```
+
+Do not use `winddcutil.exe setvcp` for verification unless starting a real pixel cleaning cycle is explicitly intended.

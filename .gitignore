@@ -1,0 +1,8 @@
+# Runtime logs
+*.log
+
+# Runtime controller state
+PixelCleanState.json
+
+# Local maintenance instructions
+AGENTS.md
