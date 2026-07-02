@@ -24,6 +24,14 @@ The scripts intentionally separate scheduling from the real cleaning command. `P
 - `PixelCleanv2.vbs` - real pixel-clean executor. Uses `winddcutil.exe`, temporarily extends the Windows display timeout, sends the monitor command, waits, and restores the previous timeout.
 - `winddcutil.exe` - bundled DDC/CI command-line dependency used to detect and control the monitor.
 
+## Dependencies
+
+This project uses `winddcutil.exe` to communicate with the monitor over DDC/CI. Download the official standalone executable from the upstream `winddcutil` repository:
+
+- [scottaxcell/winddcutil](https://github.com/scottaxcell/winddcutil)
+
+Place `winddcutil.exe` in the same directory as the scripts.
+
 ## Configuration
 
 Edit `PixelCleanConfig.json`:
