@@ -1,11 +1,12 @@
-Dim shell, fso, scriptDir, controllerPath, command
+Dim shell, fso, scriptDir, controllerPath, command, exitCode
 
 Set shell = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 
 scriptDir = fso.GetParentFolderName(WScript.ScriptFullName)
 controllerPath = scriptDir & "\PixelCleanController.ps1"
-command = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File """ & controllerPath & """"
+command = """" & shell.ExpandEnvironmentStrings("%SystemRoot%") & "\System32\WindowsPowerShell\v1.0\powershell.exe"" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File """ & controllerPath & """"
 
 shell.CurrentDirectory = scriptDir
-shell.Run command, 0, False
+exitCode = shell.Run(command, 0, True)
+WScript.Quit exitCode

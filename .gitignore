@@ -3,6 +3,7 @@
 
 # Runtime controller state
 PixelCleanState.json
+PixelCleanState.json.tmp
 
 # Local maintenance instructions
 AGENTS.md

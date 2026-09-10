@@ -11,17 +11,20 @@ The project is designed to run from Task Scheduler without opening visible conso
 3. The PowerShell controller reads `PixelCleanConfig.json` and `PixelCleanState.json`.
 4. The controller measures Windows user idle time with `GetLastInputInfo`.
 5. Active time is accumulated only when the previous check interval is recent enough and the machine was not idle for the whole interval.
-6. When the configured active-time threshold is reached and the user is idle, the controller starts `PixelCleanv2.vbs` through `wscript.exe //B`.
-7. The cleaner locates the PG32UCDM through `winddcutil.exe`, sends the DDC/CI pixel-cleaning command, waits for the cycle window, and restores the original Windows AC display timeout.
+6. When the configured active-time threshold is reached and the user is idle, the controller calls the cleaner in `PixelClean.ps1`.
+7. The cleaner locates the PG32UCDM through `winddcutil.exe`, sends the DDC/CI pixel-cleaning command, waits for the cycle window, and restores and verifies the original Windows AC display timeout.
 
-The scripts intentionally separate scheduling from the real cleaning command. `PixelCleanController.ps1` decides whether a cycle is safe to start; `PixelCleanv2.vbs` performs the monitor operation.
+`PixelCleanController.ps1` decides whether a cycle is safe to start; `PixelClean.ps1` performs the monitor operation. `PixelCleanv2.vbs` remains a hidden compatibility launcher for intentional manual runs.
+
+The cleaner reads effective power settings through the Windows power API, including inherited defaults. It restores the captured power scheme in `finally`, checks the restored value, and reports failures through the launcher to Task Scheduler. Native commands have a 30-second timeout; named mutexes prevent overlapping controllers and cleaners. Controller state is replaced atomically. A successful command and elapsed wait do not confirm physical completion by the panel; the cleaner log records `completion=unverified`.
 
 ## Files
 
 - `PixelCleanController.ps1` - main controller. Reads config/state, tracks active time, checks idle time, logs decisions, and starts the cleaner when due.
 - `PixelCleanConfig.json` - user-editable thresholds for idle time, required active use, and maximum countable interval length.
-- `PixelCleanControllerLauncher.vbs` - hidden Task Scheduler launcher for the PowerShell controller.
-- `PixelCleanv2.vbs` - real pixel-clean executor. Uses `winddcutil.exe`, temporarily extends the Windows display timeout, sends the monitor command, waits, and restores the previous timeout.
+- `PixelCleanControllerLauncher.vbs` - hidden Task Scheduler launcher; waits for the controller and returns its exit code.
+- `PixelClean.ps1` - pixel-clean executor with bounded commands and verified display-timeout restoration.
+- `PixelCleanv2.vbs` - hidden compatibility launcher for the executor; returns its exit code.
 - `winddcutil.exe` - bundled DDC/CI command-line dependency used to detect and control the monitor.
 
 ## Dependencies
