@@ -1,54 +1,123 @@
 # pixel-clean
 
-Automated OLED pixel cleaning for an ASUS PG32UCDM monitor on Windows, run hidden from Task Scheduler.
+Автоматическая очистка пикселей для OLED-монитора ASUS PG32UCDM на Windows.
 
-The script accumulates active computer use and, once enough has built up and the user has been idle long enough, starts the monitor's pixel-cleaning routine over DDC/CI.
+Скрипт считает, сколько вы реально работаете за компьютером. Когда набирается 4 часа, он ждёт, пока вы отойдёте, и сам запускает очистку пикселей на мониторе. Окна не появляются, всё работает в фоне через Планировщик заданий.
 
-## How It Works
+## Как это работает
 
-1. Task Scheduler runs `wscript.exe //B Launch.vbs` every 15 minutes; the launcher starts `PixelClean.ps1` with no visible window.
-2. The script measures idle time (`GetLastInputInfo`) and adds the time since the previous check, minus the current idle stretch, to the active-use total. Gaps longer than 20 minutes (sleep, shutdown) are not counted.
-3. When the total reaches 4 hours and the user has been idle for 20 minutes, a cleaning cycle starts.
-4. The cycle finds the PG32UCDM with `winddcutil.exe`, records the current AC display timeout in `PixelCleanRestore.json`, sets the timeout to 10 minutes, sends VCP `0xFD` (current value + 16), waits 361 s, then restores and verifies the original timeout.
-5. If a cycle is interrupted (sleep, shutdown, kill), the next check finds `PixelCleanRestore.json` and restores the original display timeout.
+1. Планировщик каждые 15 минут запускает `Launch.vbs`. Он нужен только для того, чтобы не мелькало окно PowerShell, и сразу запускает `PixelClean.ps1`.
+2. Скрипт смотрит, сколько времени прошло с прошлой проверки и сколько из этого вы не трогали мышь и клавиатуру. Разница прибавляется к счётчику активного времени.
+3. Если между проверками прошло больше 20 минут (компьютер спал или был выключен), этот промежуток не считается.
+4. Когда в счётчике 4 часа и вы не трогаете компьютер уже 20 минут, начинается очистка.
+5. Скрипт находит монитор PG32UCDM, ставит в Windows отключение экрана через 10 минут и отправляет монитору команду очистки.
+6. Через 6 минут скрипт возвращает прежнее время отключения экрана и обнуляет счётчик.
 
-Named mutexes prevent overlapping cycles and checks; active time keeps being counted while a manual cycle is running. State is written atomically. A successful command does not confirm that the panel finished cleaning; the log records `completion=unverified`.
+Отключение экрана меняется на время очистки, чтобы Windows погасила сигнал на монитор, пока он чистит. Перед изменением исходное значение записывается в `PixelCleanRestore.json`. Если компьютер уснёт или выключится посреди очистки, следующий запуск вернёт настройку из этого файла.
 
-The thresholds are constants at the top of `PixelClean.ps1`.
+## Что при этом делает монитор
 
-## Files
+1. Монитор сам гасит картинку, индикатор питания мигает жёлтым.
+2. Очистка длится около 6 минут, иногда дольше.
+3. Когда индикатор перестаёт мигать, очистка закончена.
 
-- `Launch.vbs` - hidden launcher. No argument runs the scheduled check; `clean` starts a real cleaning cycle immediately.
-- `PixelClean.ps1` - the whole logic. No switch: scheduled check. `-Clean`: one cycle now. `-DryRun`: print the decision without saving state or touching the monitor.
-- `winddcutil.exe` - DDC/CI command-line tool from [scottaxcell/winddcutil](https://github.com/scottaxcell/winddcutil); keep it next to the script.
+Пока индикатор мигает, мышь и клавиатуру лучше не трогать. Если монитор разбудить, он прервёт очистку, напишет, что она не выполнена, и попросит повторить через 60 минут. Ничего страшного в этом нет, скрипт запустит очистку снова, когда опять наберётся 4 часа.
 
-Runtime files (not committed): `PixelCleanState.json`, `PixelCleanRestore.json` (only while a cycle is in progress or was interrupted), `PixelClean.log` (rotated to `PixelClean.log.1` at 512 KB). Skips are logged only when the skip reason changes.
+Монитор не сообщает компьютеру, закончил ли он очистку. Поэтому скрипт знает только то, что команда ушла без ошибок.
 
-## Task Scheduler
+## Настройка
 
-```text
-Execute: wscript.exe
-Arguments: //B "<path-to-repository>\Launch.vbs"
-Working directory: <path-to-repository>
-Trigger: repeat every 15 minutes
+Все пороги записаны в начале `PixelClean.ps1`:
+
+```powershell
+$RequiredActiveHours         = 4    # сколько часов работы между очистками
+$IdleThresholdMinutes        = 20   # сколько минут простоя нужно перед очисткой
+$MaxCountableIntervalMinutes = 20   # промежутки длиннее этого не считаются
+$CleanTimeoutSeconds = 600          # отключение экрана на время очистки, в секундах
+$CleanWaitSeconds    = 361          # сколько ждать, прежде чем вернуть настройку экрана
 ```
 
-Update the action if the repository is moved.
+Чаще всего меняют первые две строки. Например, чистить каждые 3 часа и после 15 минут простоя:
 
-## Safety Notes
+```powershell
+$RequiredActiveHours  = 3
+$IdleThresholdMinutes = 15
+```
 
-- `Launch.vbs clean` and `PixelClean.ps1 -Clean` start a real cleaning cycle. Do not touch the mouse or keyboard until the power LED stops flashing, or the monitor may abort the cycle.
-- Do not run the scheduled task manually when cleaning is due and the computer is idle.
-- Keep launches windowless; a visible `powershell.exe` action defeats the VBS wrapper.
+`$MaxCountableIntervalMinutes` должен быть больше 15, иначе интервалы между запусками Планировщика перестанут считаться.
 
-## Verification
+## Установка
 
-Read-only checks:
+1. Положите папку куда удобно, например в `C:\Utils\scripts\pixel-clean`. `winddcutil.exe` должен лежать рядом со скриптом.
+2. Создайте задачу в Планировщике заданий:
+
+```text
+Программа:        wscript.exe
+Аргументы:        //B "C:\Utils\scripts\pixel-clean\Launch.vbs"
+Рабочая папка:    C:\Utils\scripts\pixel-clean
+Триггер:          повторять каждые 15 минут
+```
+
+3. Проверьте, что скрипт видит монитор, ничего не меняя:
 
 ```powershell
 .\PixelClean.ps1 -DryRun
 .\winddcutil.exe detect
-.\winddcutil.exe getvcp <monitor-index> 0xfd
 ```
 
-Do not use `winddcutil.exe setvcp` for verification unless a real cleaning cycle is intended.
+Если `winddcutil.exe` не видит монитор, проверьте, что в меню монитора включён DDC/CI.
+
+Если перенесёте папку, поменяйте путь в задаче.
+
+## Ручной запуск
+
+Сразу запустить очистку, не дожидаясь 4 часов:
+
+```powershell
+wscript.exe //B .\Launch.vbs clean
+```
+
+Запускайте, только когда готовы минут 10 не трогать компьютер. Иначе монитор прервёт очистку (см. выше).
+
+Посмотреть, что скрипт решил бы сейчас, ничего не меняя:
+
+```powershell
+.\PixelClean.ps1 -DryRun
+```
+
+## Как понять, что очистка прошла
+
+Всё пишется в `PixelClean.log`. После успешной очистки там будут три строки подряд:
+
+```text
+2026-12-09 18:18:05 clean-start monitor=1 vcpFd=30761->30777 timeout=0s scheme=...
+2026-12-09 18:24:06 clean-done timeout restored=0s completion=unverified
+2026-12-09 18:24:06 run exitCode=0 active=14523/14400s idle=1260/1200s added=0s
+```
+
+Что ещё бывает в логе:
+
+- `skip reason=need-more-active-time`: 4 часа ещё не набрались.
+- `skip reason=waiting-for-idle`: 4 часа набрались, ждём, пока вы отойдёте.
+- `skip lock=... reason=already-running`: проверка совпала с идущей очисткой и не стала ей мешать.
+- `restored interrupted display timeout`: прошлую очистку прервали, настройка экрана возвращена.
+- `clean-error` или `error`: что-то пошло не так, причина написана в той же строке.
+
+Строки `skip` пишутся, только когда меняется причина, а не каждые 15 минут. Сколько активного времени уже набрано, видно в `PixelCleanState.json`, поле `accumulatedActiveSeconds` (в секундах, 14400 это 4 часа).
+
+Когда лог вырастает до 512 КБ, он переименовывается в `PixelClean.log.1`, и запись начинается заново.
+
+## Файлы
+
+- `Launch.vbs`: запуск без окна. Без аргумента обычная проверка, с `clean` сразу очистка.
+- `PixelClean.ps1`: вся логика и настройки.
+- `winddcutil.exe`: программа, через которую скрипт общается с монитором по DDC/CI. Взята из [scottaxcell/winddcutil](https://github.com/scottaxcell/winddcutil).
+
+Создаются сами и в git не попадают: `PixelClean.log`, `PixelCleanState.json`, `PixelCleanRestore.json` (только пока идёт очистка).
+
+## Ограничения
+
+- Работает только с ASUS PG32UCDM: скрипт ищет монитор по названию модели.
+- Подтверждения от монитора нет, в логе всегда `completion=unverified`.
+- Скрипты рассчитаны на Windows PowerShell 5.1, который есть в любой Windows 10 и 11.
+- Для проверок используйте только `detect`, `capabilities` и `getvcp`. Команда `winddcutil.exe setvcp` запускает настоящую очистку.
